@@ -1,0 +1,176 @@
+--[[
+ I am sorry it dont meet the 200 minimum lines but i didnt want to add unecessairy stuff to a system that is already working and meeting all my expectations i tried to add enough comments on how things work and my thinking process
+ i am also very sorry for the bad jokes it help me keep myself motivated to work more
+]]
+
+-- Services and requirings
+local ReplicatedStorage = game:GetService("ReplicatedStorage") 
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
+
+local Gizmo = require(script.Gizmo)
+
+local module = {}
+
+module.iniatied = false -- to avoid duplicates
+
+function module.HandleCar(Car:Model)
+	local Chassis:Part = Car.Chassis
+	local Seat = Car:FindFirstChildOfClass("VehicleSeat")
+	
+	local Player = Players.LocalPlayer
+
+	if RunService:IsClient() then -- because it can be run on the server
+		-- its only use is for testing because it was annoying to flip the car manually
+		
+		local RCool = true -- cooldown
+		UserInputService.InputBegan:Connect(function(input)
+			if Seat.Occupant == Player.Character:FindFirstChildOfClass("Humanoid") and input.KeyCode == Enum.KeyCode.R and RCool then
+				RCool = false
+				local BodyGyro = Seat.BodyGyro -- pre made in every car
+				BodyGyro.MaxTorque = Vector3.new(4000000,0,4000000) -- flip the car
+				wait(3)
+				BodyGyro.MaxTorque = Vector3.new(0,0,0)
+				RCool = true
+			end
+		end)
+	end
+
+	local SmoothSteer = 0 -- Smoothen value of Steer and throttle just improve the feel
+	local SmoothThrottle = 0
+
+	local LOffset = {} -- got unused but i have plans to reimplement it later
+	local LRotation = {} -- rotation of each wheel because aproximations were looking pretty bad
+
+	for i,v in Car.Wheels:GetChildren() do -- setting up every wheel
+		LOffset[v.Name]= 0
+		LRotation[v.Name]=0
+
+		local Att = Instance.new("Attachment")
+		Att.Visible = true
+		local Force = Instance.new("VectorForce")
+
+		Force.Attachment0 = Att
+		Force.RelativeTo = Enum.ActuatorRelativeTo.World
+		Force.Force = Vector3.zero
+
+		Att.Parent = v.Hitbox
+		Force.Parent = v.Hitbox
+	end
+
+	local Config = require(Car:FindFirstChild("Config")) -- getting the config of the car
+
+	RunService.Stepped:Connect(function(t,delta)
+		if RunService:IsServer() then
+			Seat:SetNetworkOwner(Seat.Occupant and Players:GetPlayerFromCharacter(Seat.Occupant.Parent) or nil)
+		end
+		
+		local RayParams = RaycastParams.new()
+		RayParams.FilterDescendantsInstances = {Car,workspace.Characters}
+
+		-- updating smooth values and the car animation data (since it only is run on the client and specific to each vehicul its not present here)
+
+		SmoothSteer = math.abs(Seat.SteerFloat-SmoothSteer)<=delta*Config.SteerSpeed and Seat.SteerFloat or SmoothSteer+math.sign(Seat.SteerFloat-SmoothSteer)*delta*Config.SteerSpeed 
+		SmoothThrottle = math.abs(math.abs(Seat.ThrottleFloat)-SmoothThrottle)*Config.Acceleration<=delta and math.abs(Seat.ThrottleFloat) or SmoothThrottle+math.sign(math.abs(Seat.ThrottleFloat)-SmoothThrottle)*delta*Config.Acceleration
+		
+		if RunService:IsClient() then
+			Car.AnimationData.SmoothSteer.Value = SmoothSteer
+			Car.AnimationData.SmoothThrottle.Value = SmoothThrottle
+		end
+
+		for i,Wheel in Car.Wheels:GetChildren() do
+			local Smoother = math.exp(-Config.SuspensionSmoothing*delta) -- i think i didnt need to use that yet
+
+			local Part:BasePart = Wheel.Hitbox
+
+			-- because apparently that fix a bug with the motor6D? Roblox can be weird sometimes
+			if Part.CFrame.UpVector*-Config.SuspensionMaxLenght~=Part.CFrame.UpVector*-Config.SuspensionMaxLenght then
+				Wheel.Weld.Transform = CFrame.identity -- just a more optimised way to do CFrame.new() 
+			end
+			local result = workspace:Shapecast(Part,Part.CFrame.UpVector*-Config.SuspensionMaxLenght,RayParams) -- shapecast>raycast? oh wait perfomances welp its only a showcase anyway
+
+			if result and result.Position then
+				-- got unused but again im gonna reimplement later
+			else
+				if RunService:IsClient() then -- just make the wheels look right not gonna get into the details of the formula here its explained after
+					LRotation[Wheel.Name]+=Config.MaxSpeed*SmoothThrottle*Seat.ThrottleFloat%math.pi*2
+					Wheel.Weld.Transform = (
+						CFrame.new(Vector3.yAxis*-math.min(Config.SuspensionRestLenght,Config.SuspensionMaxLenght))
+							*(string.sub(Wheel.Name,1,1)=="F" and CFrame.Angles(0,math.rad(-30*SmoothSteer),0) or CFrame.identity)
+							*CFrame.Angles(LRotation[Wheel.Name]*(string.sub(Wheel.Name,2,2) == "L" and -1 or 1),0,0)
+					)
+				end
+				Part:FindFirstChildOfClass("VectorForce").Force = Vector3.zero -- to avoid flying car even if it could be a fun concept
+				LOffset[Wheel.Name] = Config.SuspensionRestLenght
+				continue
+			end
+
+			local ForceCFrame = Chassis.CFrame-Chassis.Position
+			if Wheel.Name:sub(1,1) == "F" then -- only if the wheel can turn (is front its where the F come from)
+				ForceCFrame *= CFrame.fromEulerAngles(0,math.rad(-Config.SteerAngle*SmoothSteer),0)
+			end
+
+			local LocalVelocity = ForceCFrame:ToObjectSpace(CFrame.new(Part:GetVelocityAtPosition(result.Position))) -- it was previously LOffset jobs but that one give smoother results
+
+			LRotation[Wheel.Name]+=math.rad(LocalVelocity.Z)%math.pi*2 -- update the wheel rotation
+			if RunService:IsClient() then
+				Wheel.Weld.Transform = (
+					CFrame.new(Vector3.yAxis*(math.max(-result.Distance,-math.min(Config.SuspensionRestLenght,Config.SuspensionMaxLenght)))) -- calculate the offset of the wheel compared to its starting point in the direction of the spring
+						*(string.sub(Wheel.Name,1,1)=="F" and CFrame.Angles(0,math.rad(-Config.SteerAngle*SmoothSteer),0) or CFrame.identity)-- rotate the front wheels if its a front wheel
+						*CFrame.Angles(LRotation[Wheel.Name]*(string.sub(Wheel.Name,2,2) == "L" and -1 or 1),0,0) -- the rotation of the wheel
+				)
+			end
+
+			if (RunService:IsClient() and Seat.Occupant == game.Players.LocalPlayer.Character:FindFirstChildOfClass("Humanoid")) or (RunService:IsServer() and Seat.Occupant == nil) then else continue end -- make sure the continuation only run if it should
+
+			local SpringUpVector = Part.CFrame.UpVector -- the upvector of the spring
+
+			local Offset = Config.SuspensionRestLenght-result.Distance -- the offset mostly used to calculate the upward force
+
+			local Damping = LocalVelocity.Position.Y -- that is straight forward just removing a part of the velocity to avoid bouncing
+
+			local h = (1 - math.min(1,math.abs(LocalVelocity.Z)/Config.MaxSpeed)) -- the speed limiter basically
+			local Throttle = SmoothThrottle*Config.Torque*Seat.ThrottleFloat -- more the torque than the throttle but throttle make more "sans" to me    (why am i doing bad jokes here??)
+
+			local ZForce = (Throttle==0 and LocalVelocity.Z*Config.WheelFriction/2 or Throttle*h) -- well basically the friction + the torque
+
+			local XForce = -LocalVelocity.X * Config.WheelFriction -- the friction but for the X axis no torque here i hope
+
+			Part:FindFirstChildOfClass("Attachment").CFrame = CFrame.new(Vector3.yAxis*(-result.Distance-Part.Size.Y/2)) -- so it apply the force at the right point
+			Part:FindFirstChildOfClass("VectorForce").Force = (
+				SpringUpVector*Offset*Config.Stiffness -- the spring force
+				-SpringUpVector*Damping*Config.Damper -- damping force but i like it to bounce a little so its pretty low
+					+ForceCFrame.LookVector*ZForce -- the friction on the you guessed it X axis ! (if somoene think its made with AI with this) (Z)
+					+ForceCFrame.RightVector*XForce) -- welp the X axis friction for real this time
+
+			if RunService:IsClient() then -- little visualisation
+				task.spawn(function() -- just so LOffset is not delayed but its unused now anyway
+					RunService.RenderStepped:Wait() -- if i dont do that it wont show the gizmo and i need them for the debug
+					Gizmo.SetStyle(Color3.new(0,0,1),0,true)-- make it be green
+					Gizmo.Arrow:Draw(Part:FindFirstChildOfClass("Attachment").WorldCFrame.Position,Part:FindFirstChildOfClass("Attachment").WorldCFrame.Position+SpringUpVector*Offset*Config.Stiffness/Part.AssemblyMass,1,1,10) -- spring force
+					Gizmo.SetStyle(Color3.new(0,1,0),0,true) -- and now blue
+					Gizmo.Arrow:Draw(Part:FindFirstChildOfClass("Attachment").WorldCFrame.Position,Part:FindFirstChildOfClass("Attachment").WorldCFrame.Position+SpringUpVector*Damping*Config.Damper/Part.AssemblyMass,1,1,10) -- damping force
+					Gizmo.SetStyle(Color3.new(1,0,0),0,true)-- and now you guessed it white! (im reusing the same bad jokes oh my god)
+					Gizmo.Arrow:Draw(Part:FindFirstChildOfClass("Attachment").WorldCFrame.Position,Part:FindFirstChildOfClass("Attachment").WorldCFrame.Position+(ForceCFrame.LookVector*ZForce+ForceCFrame.RightVector*XForce)/Part.AssemblyMass,1,1,10) -- and friction force no X and Z are not discrimined here for once
+				end)
+			end
+
+			LOffset[Wheel.Name] = Offset -- is gonna be used in animations later
+		end
+	end)
+end
+
+function module.Init() -- a convenient function to handle all the cars on client and server
+	if module.iniatied then return end -- as said before duplicate would be a terrible proble
+	module.iniatied = true
+
+	for i,Car in workspace.Cars:GetChildren() do -- just get every cars
+		module.HandleCar(Car) -- handle them
+	end
+	
+	workspace.Cars.ChildAdded:Connect(module.HandleCar) -- and handle future cars
+end
+
+
+return module
