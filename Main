@@ -1,7 +1,11 @@
 --[[
- i am very sorry for the bad jokes it help me keep myself motivated to work more a day
-]]
+This module is used to handle vehicul physics mainly cars but also any other vehiculs with wheels
 
+It has one dependancy which is ImGizmo (https://devforum.roblox.com/t/ceive-imgizmo-a-debug-gizmo-library/2470790)
+
+It is ran on both client and server side
+
+]]
 -- Services and requirings
 local ReplicatedStorage = game:GetService("ReplicatedStorage") 
 local RunService = game:GetService("RunService")
@@ -10,22 +14,53 @@ local Players = game:GetService("Players")
 
 local Gizmo = require(script.Gizmo) -- A library can be found on the devforum just by typing gizmo
 
+-- The required config of the vehicul it can have more for animation data but its not handled here
+export type VehicleConfig = {
+	Stiffness:number; -- The Stiffness force factor
+	Damper:number; -- The Dampening force factor
+	Acceleration:number; --How fast the car accelerate
+	SteerAngle:number; -- The max steer angle of the wheels
+	SteerSpeed:number; -- How fast the car steer
+	Torque:number; -- The max torque of the engine of the car
+	MaxSpeed:number; -- The max speed of the car
+	SuspensionMaxLenght:number; -- The max lenght the suspension can go to
+	SuspensionRestLenght:number; -- The "Rest Lenght" of the suspension its where it dont apply any force anymore but it can be higher than the max lenght
+	SuspensionSmoothing:number; -- Entirely for look its how fast the wheel fall basically
+
+	WheelFriction:number; -- How much the tire react to the velocity it recieve
+	MaxGrip:number; -- The maximum the tire can apply force before it start losing grip
+}
+
 local module = {}
 
 module.iniatied = false -- to avoid duplicates
 
-function module.IsCarValid(Car:Model) -- sometimes its better to check just in case
+--[[
+Ensure the vehicul is valid
+]]
+function module.IsCarValid(Car:Model) 
 	local Valid = true
 	Valid = Car:FindFirstChildOfClass("VehicleSeat") and Valid 
 	Valid = Car:FindFirstChild("Chassis") and Valid 
 	Valid = Car:FindFirstChild("AnimationData") and Valid 
 	Valid = Car:FindFirstChild("AnimationData"):FindFirstChild("SmoothSteer") and Valid 
 	Valid = Car:FindFirstChild("AnimationData"):FindFirstChild("SmoothThrottle") and Valid 
+	Valid = Car:FindFirstChild("AnimationData"):FindFirstChild("SlipAngle") and Valid 
 	Valid = Car:FindFirstChild("Wheels") and Valid 
 	Valid = Car:FindFirstChild("Config") and Car:FindFirstChild("Config"):IsA("ModuleScript") and Valid 
 	return Valid
 end
 
+--[[
+The main function of the module
+
+Its tasks:
+-- Suspension simulation
+-- Tire grip simulation
+-- Set Animation Data for other needs
+-- Basic wheel animation and replication
+
+]]
 function module.HandleCar(Car:Model)
 	if not module.IsCarValid(Car) then return end
 	local Chassis:Part = Car.Chassis
@@ -33,6 +68,10 @@ function module.HandleCar(Car:Model)
 
 	local Player = Players.LocalPlayer
 
+
+	--[[
+	Debug Car flip keybind
+	]]
 	if RunService:IsClient() then
 		local RCool = true -- cooldown
 		UserInputService.InputBegan:Connect(function(input)
@@ -40,20 +79,26 @@ function module.HandleCar(Car:Model)
 				RCool = false
 				local BodyGyro = Seat.BodyGyro -- pre made in every car
 				BodyGyro.MaxTorque = Vector3.new(4000000,0,4000000) -- flip the car
-				wait(3)
+				task.wait(3)
 				BodyGyro.MaxTorque = Vector3.zero
 				RCool = true
 			end
 		end)
 	end
-
-	local SmoothSteer = 0 -- Smoothen value of Steer and throttle just improve the feel
+	
+	
+	-- Animation Data
+	local SmoothSteer = 0 
 	local SmoothThrottle = 0
 	local LDirection = 1 
 
 	local LOffset = {} -- got unused but i have plans to reimplement it later
 	local LRotation = {} -- rotation of each wheel because aproximations were looking pretty bad
 
+	--[[
+	Setup the car tires
+	(Attachments Forces and the Trail)
+	]]
 	for i,v in Car.Wheels:GetChildren() do -- setting up every wheel
 		-- Animation Data
 		
@@ -89,9 +134,12 @@ function module.HandleCar(Car:Model)
 		Trail.Parent = Att
 	end
 
-	local Config = require(Car:FindFirstChild("Config")) -- getting the config of the car
-
+	local Config:VehicleConfig = require(Car:FindFirstChild("Config"))
+	
+	-- Main loop
 	RunService.Stepped:Connect(function(t,delta)
+		if not Chassis then warn("Out of renderDistance") return end
+		
 		local WN:number = #Car.Wheels:GetChildren() -- WheelNumber
 		WN = (WN==0 and 1 or WN) -- if the player is out of render distance of wheels but not the car
 		
@@ -228,7 +276,7 @@ function module.HandleCar(Car:Model)
 end
 
 function module.Init() -- a convenient function to handle all the cars on client and server
-	if module.iniatied then return end -- as said before duplicate would be a terrible proble
+	if module.iniatied then return end -- as said before duplicate would be a terrible problem
 	module.iniatied = true
 
 	for i,Car in workspace.Cars:GetChildren() do -- just get every cars
