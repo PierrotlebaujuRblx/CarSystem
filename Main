@@ -5,6 +5,8 @@ It has one dependancy which is ImGizmo (https://devforum.roblox.com/t/ceive-imgi
 
 It is ran on both client and server side
 
+it is probably the last version that will only be used as a showcase of what i can do it is not meant to be perfectly optimised or to be game ready.
+the only point of this is to show i can create realistic physic entity.
 ]]
 -- Services and requirings
 local ReplicatedStorage = game:GetService("ReplicatedStorage") 
@@ -33,7 +35,9 @@ export type VehicleConfig = {
 
 local module = {}
 
-module.iniatied = false -- to avoid duplicates
+module.initiated = false -- to avoid duplicates
+
+module.Cars = {} -- to handle every car with a single Stepped
 
 --[[
 Ensure the vehicul is valid
@@ -63,28 +67,14 @@ Its tasks:
 ]]
 function module.HandleCar(Car:Model)
 	if not module.IsCarValid(Car) then return end
-	local Chassis:Part = Car.Chassis
+	local data = {} -- the beginning of an OOP system i dont think ill work on this again and this is why it isnt complete.
+	data.Car = Car
+	data.Chassis = Car.Chassis
+	
+	local Chassis:Part = data.Chassis
 	local Seat = Car:FindFirstChildOfClass("VehicleSeat")
 
 	local Player = Players.LocalPlayer
-
-
-	--[[
-	Debug Car flip keybind
-	]]
-	if RunService:IsClient() then
-		local RCool = true -- cooldown
-		UserInputService.InputBegan:Connect(function(input)
-			if Seat.Occupant == Player.Character:FindFirstChildOfClass("Humanoid") and input.KeyCode == Enum.KeyCode.R and RCool then
-				RCool = false
-				local BodyGyro = Seat.BodyGyro -- pre made in every car
-				BodyGyro.MaxTorque = Vector3.new(4000000,0,4000000) -- flip the car
-				task.wait(3)
-				BodyGyro.MaxTorque = Vector3.zero
-				RCool = true
-			end
-		end)
-	end
 	
 	
 	-- Animation Data
@@ -94,6 +84,7 @@ function module.HandleCar(Car:Model)
 
 	local LOffset = {} -- got unused but i have plans to reimplement it later
 	local LRotation = {} -- rotation of each wheel because aproximations were looking pretty bad
+	-- theses two can still get accessed if ever needed
 
 	--[[
 	Setup the car tires
@@ -136,22 +127,23 @@ function module.HandleCar(Car:Model)
 
 	local Config:VehicleConfig = require(Car:FindFirstChild("Config"))
 	
+	local RayParams = RaycastParams.new() -- small optimisation so it isnt called multiple time
+	
 	-- Main loop
-	RunService.Stepped:Connect(function(t,delta)
+	function data.run(delta)
 		if not Chassis then warn("Out of renderDistance") return end
-		
+
 		local WN:number = #Car.Wheels:GetChildren() -- WheelNumber
 		WN = (WN==0 and 1 or WN) -- if the player is out of render distance of wheels but not the car
-		
+
 		local Smoother = math.exp(-Config.SuspensionSmoothing*delta) -- i could have used delta but i prefer the feel of this one
 
 		if RunService:IsServer() then
 			Seat:SetNetworkOwner(Seat.Occupant and Players:GetPlayerFromCharacter(Seat.Occupant.Parent) or nil) -- does this need an explanation? and yes i know this can be exploited if a cheater is using a car to edit its pos and such
 		end
 
-		local RayParams = RaycastParams.new()
-		RayParams.FilterDescendantsInstances = {Car,workspace.Characters}
-		
+		RayParams.FilterDescendantsInstances = {Car,workspace.Characters} -- the workspace.Characters is needed because roblox characters are really finnicky and could well jump from place to place really quickly and make the car jump
+
 		if Chassis.Position~=Chassis.Position then  -- if this happen then the player got in the void or got to the floating point zone
 			warn("Something very wrong hapened resetting position") -- you can actually see that in the console if it happens saved me a lot of time wondering if i pressed jump
 			Car:PivotTo(CFrame.new(Vector3.yAxis*100))
@@ -177,7 +169,7 @@ function module.HandleCar(Car:Model)
 			if Part.CFrame.UpVector*-Config.SuspensionMaxLenght~=Part.CFrame.UpVector*-Config.SuspensionMaxLenght or Wheel.Weld.CurrentAngle~=Wheel.Weld.CurrentAngle then -- if this happen then the player got in the void or got to the floating point zone
 				Wheel.Weld.Transform = CFrame.identity -- trying to fix the wheel if possible
 			end
-			
+
 			local result = workspace:Shapecast(Part,Part.CFrame.UpVector*-math.clamp(Config.SuspensionMaxLenght,1,100),RayParams) -- this could be replaced by a raycast for better optimisation buuuut i like my perfect hitbox 
 
 			local AnimationOffset
@@ -225,13 +217,13 @@ function module.HandleCar(Car:Model)
 			local h = math.clamp(1 - math.min(1,LocalVelocity.Z/Config.MaxSpeed*LDirection*-1),-1,1) --1 - math.min(1,math.abs(LocalVelocity.Z)/Config.MaxSpeed)
 			LDirection = Seat.ThrottleFloat~=0 and Seat.ThrottleFloat or LDirection -- Makes sure the car dont go in the wrong direction after releasing throttle
 			local Throttle = SmoothThrottle*Config.Torque*math.sign(Seat.ThrottleFloat+.001*LDirection) -- should never be 0
-			
+
 			local ForwardVel = LocalVelocity.Z --ForceCFrame.LookVector:Dot(Part.AssemblyLinearVelocity)
 			local ZForce = math.lerp(ForwardVel*Config.WheelFriction,Throttle*h,SmoothThrottle)
 			local SlipAngle = math.atan2(LocalVelocity.X, math.abs(LocalVelocity.Z)) -- Used for animations
 			Car.AnimationData.SlipAngle.Value += SlipAngle
-			
-	
+
+
 			local RightVel = LocalVelocity.X -- i was gonna use that later but i think i wont use it still letting it in case i do use it
 			local XForce = -RightVel*Config.WheelFriction -- The friction
 
@@ -244,11 +236,11 @@ function module.HandleCar(Car:Model)
 				XForce *= scale 
 				Drifting=scale
 			end
-			
+
 			Part.Attachment:FindFirstChildOfClass("Trail").Enabled = Drifting<1 -- Honestly does this need to be explained?
-			
+
 			if not ((RunService:IsClient() and Seat.Occupant == Player.Character:FindFirstChildOfClass("Humanoid")) or (RunService:IsServer() and Seat.Occupant == nil)) then continue end -- if this line is removed then the car would accumulate velocity on the unused size and fling itself
-			
+
 			Part:FindFirstChildOfClass("Attachment").CFrame = CFrame.new(Vector3.yAxis*(-result.Distance-Part.Size.Y/2))
 			Part:FindFirstChildOfClass("VectorForce").Force = (
 				SpringUpVector*Offset*Config.Stiffness -- Spring Force
@@ -260,7 +252,8 @@ function module.HandleCar(Car:Model)
 
 			if RunService:IsClient() then
 				-- it look like a dumb idea but its needed for the Gizmos to show
-				
+				-- it would get removed outside of testing
+
 				task.spawn(function()
 					RunService.RenderStepped:Wait()
 					Gizmo.SetStyle(Color3.new(0,0,1),0,true)
@@ -272,18 +265,32 @@ function module.HandleCar(Car:Model)
 				end)
 			end
 		end
+	end
+	
+	table.insert(module.Cars,data)
+	
+	data.Car.Destroying:Connect(function()
+		table.remove(module.Cars,table.find(module.Cars,data))
 	end)
+	
+	return data
 end
 
 function module.Init() -- a convenient function to handle all the cars on client and server
-	if module.iniatied then return end -- as said before duplicate would be a terrible problem
-	module.iniatied = true
+	if module.initiated then return end -- as said before duplicate would be a terrible problem
+	module.initiated = true
 
 	for i,Car in workspace.Cars:GetChildren() do -- just get every cars
 		module.HandleCar(Car) -- handle them
 	end
 
 	workspace.Cars.ChildAdded:Connect(module.HandleCar) -- and handle future cars
+	
+	RunService.Stepped:Connect(function(t,delta) -- run every car to avoid nesting
+		for i,v in module.Cars do
+			v.run(delta)
+		end
+	end)
 end
 
 return module
